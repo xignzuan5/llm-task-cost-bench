@@ -1,5 +1,8 @@
 # llm-task-cost-bench — 大模型采购验货：同题完结成本（CPQT）实测基准套件
 
+> [!WARNING]
+> **数据校验中，暂勿用于采购定标：2026-11-26 版的计量、验收判分和部分单价依据（免费通道按假设单价折算）正在复核修正，修正后的结果会替换本页。**
+
 > **零第三方依赖 · 跨平台（macOS / Linux / Windows Python 3.9+） · 同时支持「公司内网大模型」「公有云按量 Token API」「Credits / Coding Plan 月租套餐」与本地 CLI（OpenCode / Codex / WorkBuddy）同场比价**
 
 - 📊 **[查看 6 款国内外模型（含 MiMo / GPT-6 Luna·Sol·Astra）完整实测报告 `BENCHMARK_REPORT.md`](./BENCHMARK_REPORT.md)**
