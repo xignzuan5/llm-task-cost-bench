@@ -1,0 +1,110 @@
+{
+  "benchmark_settings": {
+    "runs_per_task": 1,
+    "max_agent_turns": 8,
+    "request_timeout_sec": 90,
+    "temperature": 0.1
+  },
+  "providers": [
+    {
+      "id": "company_internal_llm",
+      "name": "公司内网/私有网关大模型 (OpenAI兼容)",
+      "vendor": "公司内网/网关",
+      "billing_mode": "payg_token",
+      "base_url_env": "COMPANY_LLM_BASE_URL",
+      "base_url": "http://localhost:8000/v1",
+      "api_key_env": "COMPANY_LLM_API_KEY",
+      "model_env": "COMPANY_LLM_MODEL",
+      "model": "company-default-model",
+      "price_uncached_in_per_m": 1.00,
+      "price_cached_in_per_m": 0.20,
+      "price_out_per_m": 4.00,
+      "discount_rate": 1.00,
+      "enabled": true,
+      "note": "在 .env 中填写 COMPANY_LLM_BASE_URL、COMPANY_LLM_API_KEY、COMPANY_LLM_MODEL 即可直接接入公司自有网关或私有化模型"
+    },
+    {
+      "id": "bailian_qwen_payg",
+      "name": "阿里云百炼 · qwen3.6-flash (按量API)",
+      "vendor": "阿里云百炼",
+      "billing_mode": "payg_token",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "BAILIAN_API_KEY",
+      "model": "qwen3.6-flash",
+      "price_uncached_in_per_m": 1.20,
+      "price_cached_in_per_m": 0.12,
+      "price_out_per_m": 7.20,
+      "discount_rate": 0.85,
+      "enabled": true
+    },
+    {
+      "id": "bailian_token_plan",
+      "name": "阿里云百炼 · Token Plan Pro (Credits月租套餐)",
+      "vendor": "阿里云百炼(套餐)",
+      "billing_mode": "credits_plan",
+      "base_url": "https://coding.dashscope.aliyuncs.com/v1",
+      "api_key_env": "BAILIAN_PLAN_API_KEY",
+      "model": "qwen3-coder-plus",
+      "monthly_plan_rmb": 200.0,
+      "plan_total_credits": 100000,
+      "enabled": false,
+      "note": "订阅套餐请填常规连续包月原价（勿填首月9.9引流价），跑前跑后在控制台读取剩余Credits差值传入 --credits-delta"
+    },
+    {
+      "id": "ark_doubao_pro_payg",
+      "name": "火山引擎方舟 · doubao-seed-2-1-pro (按量API)",
+      "vendor": "火山引擎方舟",
+      "billing_mode": "payg_token",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "api_key_env": "ARK_API_KEY",
+      "model": "doubao-seed-2-1-pro-260915",
+      "price_uncached_in_per_m": 6.00,
+      "price_cached_in_per_m": 1.20,
+      "price_out_per_m": 30.00,
+      "discount_rate": 0.85,
+      "enabled": true
+    },
+    {
+      "id": "tencent_hy4_payg",
+      "name": "腾讯云 TokenHub · hy4 (按量API)",
+      "vendor": "腾讯云 TokenHub",
+      "billing_mode": "payg_token",
+      "base_url": "https://api.hunyuan.cloud.tencent.com/v1",
+      "api_key_env": "TENCENT_API_KEY",
+      "model": "hy4",
+      "price_uncached_in_per_m": 6.00,
+      "price_cached_in_per_m": 0.30,
+      "price_out_per_m": 18.00,
+      "discount_rate": 0.85,
+      "enabled": true
+    },
+    {
+      "id": "zhipu_glm53_payg",
+      "name": "智谱 BigModel · GLM-5.3 (异构备供按量API)",
+      "vendor": "智谱 BigModel",
+      "billing_mode": "payg_token",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key_env": "ZHIPU_API_KEY",
+      "model": "glm-5.3",
+      "price_uncached_in_per_m": 8.00,
+      "price_cached_in_per_m": 2.00,
+      "price_out_per_m": 28.00,
+      "discount_rate": 0.85,
+      "enabled": true
+    },
+    {
+      "id": "zhipu_coding_plan",
+      "name": "智谱 GLM Coding Plan (透明Credits套餐)",
+      "vendor": "智谱(套餐)",
+      "billing_mode": "credits_plan",
+      "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "api_key_env": "ZHIPU_PLAN_API_KEY",
+      "model": "glm-5.3",
+      "monthly_plan_rmb": 118.0,
+      "plan_total_credits": 50000,
+      "zhipu_credit_weights": {"in": 6.9, "cached": 1.7, "out": 24.0},
+      "enabled": false,
+      "note": "支持按后台实扣Credits录入，若未录入则自动按智谱公开系数 (输入*6.9+缓存*1.7+输出*24)/10000 估算消耗积分"
+    }
+  ]
+}

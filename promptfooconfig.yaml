@@ -1,0 +1,73 @@
+# Promptfoo 四厂商同题横评配置（可选：偏好 Web 可视化对比矩阵时使用）
+# 运行命令：
+#   export BAILIAN_API_KEY="sk-..." ARK_API_KEY="..." TENCENT_API_KEY="..." ZHIPU_API_KEY="..."
+#   npx promptfoo@latest eval -c promptfooconfig.yaml
+#   npx promptfoo@latest view
+
+description: "2027 大模型采购：主备候选通道同题通过率、延迟与 Token 成本横评"
+
+providers:
+  - id: openai:chat:qwen3.6-flash
+    label: "阿里云百炼 qwen3.6-flash"
+    config:
+      apiBaseUrl: https://dashscope.aliyuncs.com/compatible-mode/v1
+      apiKeyEnvar: BAILIAN_API_KEY
+      temperature: 0.1
+
+  - id: openai:chat:doubao-seed-2-1-pro-260915
+    label: "火山方舟 doubao-seed-2.1-pro"
+    config:
+      apiBaseUrl: https://ark.cn-beijing.volces.com/api/v3
+      apiKeyEnvar: ARK_API_KEY
+      temperature: 0.1
+
+  - id: openai:chat:hy4
+    label: "腾讯云 TokenHub hy4"
+    config:
+      apiBaseUrl: https://api.hunyuan.cloud.tencent.com/v1
+      apiKeyEnvar: TENCENT_API_KEY
+      temperature: 0.1
+
+  - id: openai:chat:glm-5.3
+    label: "智谱原厂 GLM-5.3"
+    config:
+      apiBaseUrl: https://open.bigmodel.cn/api/paas/v4
+      apiKeyEnvar: ZHIPU_API_KEY
+      temperature: 0.1
+
+prompts:
+  - "{{prompt}}"
+
+tests:
+  - description: "IFEval 办公简报 5 重硬约束校验"
+    vars:
+      prompt: |
+        请将以下研发网关流水整理成简报：
+        1) 百炼 qwen3.7-flash 输入 4800M（缓存命中 3120M），输出 600M，账单 1180.8 元；周二 20:15 出现 12 分钟 429 限流。
+        2) 方舟 seed-2.1-pro 输入 2500M（缓存命中 1500M），输出 180M，账单 13200.0 元。
+        3) 智谱 GLM-5.3 输入 600M（缓存命中 360M），输出 50M，账单 3960.0 元。
+        硬约束：① 全文总字符数 260~650；② 含表头 `| 通道名称 | 总输入(M) | 缓存命中率 | 账单金额(元) |` 及 3 行数据（命中率如 `65%`）；③ 写出精确总和 `18340.8` 或 `18,340.8`；④ 含 `[RISK-429]` 开头风险行；⑤ 严禁出现“赋能/抓手/闭环”。
+    assert:
+      - type: javascript
+        value: |
+          const len = output.length;
+          const hasHeader = output.includes("| 通道名称 | 总输入(M) | 缓存命中率 | 账单金额(元) |");
+          const hasSum = output.includes("18340.8") || output.includes("18,340.8");
+          const hasRisk = output.split("\n").some(l => l.trim().startsWith("[RISK-429]"));
+          const noBanned = !["赋能", "抓手", "闭环"].some(w => output.includes(w));
+          const hasRates = output.includes("65%") && output.includes("60%");
+          return len >= 260 && len <= 650 && hasHeader && hasSum && hasRisk && noBanned && hasRates;
+
+  - description: "单轮代码修复：Python 滑动窗口边界过期与隔离重置"
+    vars:
+      prompt: |
+        请编写一个完整的 Python 类 `SlidingWindowLimiter(max_requests: int, window_seconds: float)`，只输出纯 Python 代码（不加 Markdown 围栏或只包一层 ```python）：
+        1) `allow(api_key: str, now: float) -> tuple[bool, float]`：时间戳 `t0` 在 `now >= t0 + window_seconds` 时过期清理；通过则记录 `now` 并返回 `(True, 0.0)`；超限则**不记录** `now`，返回 `(False, (oldest + window_seconds) - now)`。
+        2) `reset_key(api_key: str) -> None`：仅清空该 `api_key` 的记录，不影响其他 key。
+    assert:
+      - type: contains
+        value: "def allow"
+      - type: contains
+        value: "def reset_key"
+      - type: not-contains
+        value: "._events.clear()"

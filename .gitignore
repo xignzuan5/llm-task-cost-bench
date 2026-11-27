@@ -1,0 +1,17 @@
+# Secrets & local overrides (NEVER commit)
+.env
+*.local.json
+config/providers.local.json
+
+# Runtime caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.promptfoo/
+.DS_Store
+
+# Temporary worktrees & live run logs (keep sample demo report optional, ignore raw traces)
+results/.worktrees/
+results/live_*.json

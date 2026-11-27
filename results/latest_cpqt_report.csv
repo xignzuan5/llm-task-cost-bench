@@ -1,0 +1,8 @@
+provider_id,provider_name,vendor,model,billing_mode,is_demo_data,total_tasks,passed_tasks,pass_rate,total_input_tokens,cached_input_tokens,uncached_input_tokens,cache_hit_rate,output_tokens,price_uncached_in_per_m,price_cached_in_per_m,price_out_per_m,discount_rate,monthly_plan_rmb,plan_total_credits,credits_used,total_cost_rmb,cpqt_rmb,avg_ttft_ms,rate_limited_429
+company_internal_llm,公司内网/私有网关大模型 (OpenAI兼容),公司内网/网关,company-default-model,按量Token,True,6,5,0.8333,229419,112695,116724,0.4912,19195,1.0,0.2,4.0,1.0,0.0,0.0,0.0,0.216,0.0432,490.0,0
+bailian_qwen_payg,阿里云百炼 · qwen3.6-flash (按量API),阿里云百炼,qwen3.6-flash,按量Token,True,6,5,0.8333,249375,156800,92575,0.6288,20066,1.2,0.12,7.2,0.85,0.0,0.0,0.0,0.2332,0.0466,420.0,0
+bailian_token_plan,阿里云百炼 · Token Plan Pro (Credits月租套餐),阿里云百炼(套餐),qwen3-coder-plus,Credits套餐,True,6,6,1.0,199500,129360,70140,0.6484,17450,0.0,0.0,0.0,1.0,200.0,100000.0,185.0,0.37,0.0617,580.0,1
+ark_doubao_pro_payg,火山引擎方舟 · doubao-seed-2-1-pro (按量API),火山引擎方舟,doubao-seed-2-1-pro-260915,按量Token,True,6,6,1.0,183540,111795,71745,0.6091,15705,6.0,1.2,30.0,0.85,0.0,0.0,0.0,0.8804,0.1467,510.0,0
+tencent_hy4_payg,腾讯云 TokenHub · hy4 (按量API),腾讯云 TokenHub,hy4,按量Token,True,6,5,0.8333,235410,134139,101271,0.5698,19195,6.0,0.3,18.0,0.85,0.0,0.0,0.0,0.8444,0.1689,610.0,0
+zhipu_glm53_payg,智谱 BigModel · GLM-5.3 (异构备供按量API),智谱 BigModel,glm-5.3,按量Token,True,6,6,1.0,203490,121949,81541,0.5993,16577,8.0,2.0,28.0,0.85,0.0,0.0,0.0,1.1563,0.1927,640.0,0
+zhipu_coding_plan,智谱 GLM Coding Plan (透明Credits套餐),智谱(套餐),glm-5.3,Credits套餐,True,6,6,1.0,203490,121949,81541,0.5993,16577,0.0,0.0,0.0,1.0,118.0,50000.0,116.78,0.2756,0.0459,660.0,0

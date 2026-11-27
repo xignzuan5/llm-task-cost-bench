@@ -1,0 +1,10 @@
+{
+  "_comment": "将你们自己公司 Git 仓库的历史已修复 PR 加入 tasks/coding_tasks.json 的模板（无需写 Python 测试代码，直接填仓库路径、修复前 commit 与原有测试命令即可）",
+  "id": "company-pr-01-example",
+  "category": "coding_agent",
+  "title": "内部真实仓库历史 Bug 修复题示例",
+  "repo_path": "/绝对路径/指向你们本地脱敏业务仓库",
+  "commit": "修复该Bug之前的git_commit_sha",
+  "prompt": "线上订单服务在优惠券并发核销时偶发重复扣减，请排查 src/order/coupon.py 并修复，确保现有单元测试全部通过后调用 finish。",
+  "judge_command": "pytest tests/test_coupon.py -q"
+}
