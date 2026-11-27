@@ -1,0 +1,969 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2027 大模型 Token vs Credits 同题完结成本（CPQT）实测报告（含国内模型与 GPT-6）</title>
+<style>
+  :root {
+    --navy: #18344A;
+    --teal: #24625B;
+    --gold: #D7AB56;
+    --bg: #F6F8FA;
+    --card: #FFFFFF;
+    --border: #D8E0E8;
+    --text: #173043;
+    --muted: #526675;
+    --pass-bg: #E6F6EC;
+    --pass-fg: #0F7B3E;
+    --fail-bg: #FDECEC;
+    --fail-fg: #B42318;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); line-height: 1.6;
+  }
+  .hero {
+    background: linear-gradient(135deg, var(--navy) 0%, #1F4B6B 60%, var(--teal) 100%);
+    color: #fff; padding: 42px 24px;
+  }
+  .container { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+  .hero h1 { margin: 0 0 10px; font-size: 28px; letter-spacing: -0.3px; }
+  .hero p { margin: 0; opacity: 0.92; font-size: 15px; max-width: 920px; }
+  .hero-links { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 10px; }
+  .hero-btn {
+    display: inline-block; padding: 7px 14px; border-radius: 6px; font-size: 13px; font-weight: 600;
+    text-decoration: none; color: #fff; background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3);
+  }
+  .hero-btn:hover { background: rgba(255,255,255,0.28); }
+  .status-banner {
+    display: inline-block; margin-bottom: 14px; padding: 4px 12px; border-radius: 999px;
+    background: rgba(255,255,255,0.16); font-size: 13px; font-weight: 600;
+  }
+  .section {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 24px; margin: 24px 0; box-shadow: 0 2px 8px rgba(24,52,74,0.04);
+  }
+  .section h2 { margin-top: 0; font-size: 20px; color: var(--navy); border-bottom: 2px solid #EEF2F6; padding-bottom: 10px; }
+  .formula-box {
+    background: #F0F6FA; border-left: 4px solid var(--teal); padding: 14px 18px;
+    border-radius: 6px; font-size: 14px; margin: 14px 0;
+  }
+  .provider-row {
+    border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 14px; background: #FAFCFE;
+  }
+  .provider-meta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+  .rank-pill { background: #E4EBF1; color: var(--navy); padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .rank-pill.top { background: var(--teal); color: #fff; }
+  .model-tag { background: #EEF2F6; padding: 2px 8px; border-radius: 4px; font-size: 12px; }
+  .mode-tag { font-size: 12px; color: var(--muted); border: 1px solid var(--border); padding: 1px 8px; border-radius: 4px; }
+  .bar-wrap { height: 10px; background: #E9EEF3; border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
+  .bar-fill { height: 100%; background: #4B7BEC; border-radius: 999px; }
+  .bar-fill.top { background: var(--teal); }
+  .split-wrap { height: 6px; border-radius: 999px; overflow: hidden; display: flex; margin-bottom: 4px; background: #E9EEF3; }
+  .split-note { font-size: 11.5px; color: var(--muted); margin-bottom: 10px; font-variant-numeric: tabular-nums; }
+  .provider-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; font-size: 13px; }
+  .provider-stats .lbl { display: block; color: var(--muted); font-size: 12px; }
+  .cpqt-num { font-size: 18px; color: var(--teal); }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { background: var(--navy); color: #fff; font-weight: 600; position: sticky; top: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .muted-sm { color: var(--muted); font-size: 12px; }
+  .table-scroll { overflow-x: auto; }
+  .badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .badge.pass { background: var(--pass-bg); color: var(--pass-fg); }
+  .badge.fail { background: var(--fail-bg); color: var(--fail-fg); }
+  .calc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 12px; }
+  .calc-field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+  .calc-field input, .calc-field select {
+    width: 100%; padding: 8px 10px; border: 1px solid #BCC8D4; border-radius: 6px; font-size: 14px; background: #FFFDF5;
+  }
+  .calc-out {
+    margin-top: 16px; padding: 16px; border-radius: 8px; background: #EEF6F5;
+    display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between;
+  }
+  .calc-out .big { font-size: 24px; font-weight: 800; color: var(--teal); }
+  .guardrails { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .guardrail-card { border: 1px solid var(--border); border-top: 3px solid var(--navy); border-radius: 8px; padding: 14px; }
+  .guardrail-card h3 { margin: 0 0 6px; font-size: 15px; color: var(--navy); }
+  .guardrail-card p { margin: 0; font-size: 13px; color: var(--muted); }
+  footer { text-align: center; padding: 28px; color: var(--muted); font-size: 13px; }
+  footer a { color: var(--navy); }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <div class="container">
+      <div class="status-banner">真实在线多轮实测数据 · 更新于 2026-11-26T22:57:16</div>
+      <h1>2027 大模型 Token vs Credits 同题完结成本（CPQT）实测报告</h1>
+      <p>打通「公有云/内网按量 Token API」与「Coding Plan / Credits / WorkBuddy / 豆包工作额度套餐」的开源验货基准——用隔离沙箱真题同场实测国产模型与 OpenAI GPT-6 系列每完成 1 个合格任务的真实人民币花费。</p>
+      <div class="hero-links">
+        <a class="hero-btn" href="https://github.com/xignzuan5/llm-task-cost-bench">GitHub 开源评测仓库</a>
+        <a class="hero-btn" href="https://github.com/xignzuan5/llm-task-cost-bench/blob/main/BENCHMARK_REPORT.md">阅读完整 Markdown 报告</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="section">
+      <h2>一、同题完结成本（CPQT）实测排行榜（6 款模型 × 6 道真题）</h2>
+      <div class="formula-box">
+        <strong>统一采购决策标尺（CPQT）</strong> ＝ 整轮测试实际总花费（含失败题、多轮重试空转与隐藏思考链消耗） ÷ 一次性通过隐藏单元测试及硬约束校验的任务数
+      </div>
+      
+        <div class="provider-row">
+          <div class="provider-meta">
+            <span class="rank-pill top">#1 最佳性价比</span>
+            <strong>OpenAI GPT-6-Luna (实测·按官方USD折算)</strong>
+            <code class="model-tag">gpt-6-luna</code>
+            <span class="mode-tag">按量Token</span>
+          </div>
+          <div class="bar-wrap" title="相对成本比例条（平方根缩放以便同时展示分币级与元级模型）">
+            <div class="bar-fill top" style="width:14.6%"></div>
+          </div>
+          <div class="split-wrap" title="账单成本构成：未命中输入 62% / 缓存命中 25% / 计费输出 13%">
+            <span style="width:62.2%;background:#1F5A8A"></span>
+            <span style="width:24.7%;background:#24937A"></span>
+            <span style="width:13.0%;background:#D9822B"></span>
+          </div>
+          <div class="split-note">成本解剖：未命中输入 62% (¥0.1004) · 缓存命中 25% (¥0.0398) · 输出含思考 13% (¥0.0210)</div>
+          <div class="provider-stats">
+            <div><span class="lbl">单合格任务 CPQT</span><strong class="cpqt-num">¥0.0269</strong></div>
+            <div><span class="lbl">一次通过率</span><strong>6/6 (100.0%)</strong></div>
+            <div><span class="lbl">实测缓存命中</span><strong>79.9%</strong></div>
+            <div><span class="lbl">总输入 / 计费输出</span><strong>692,466 / 5,843 (含思考 769)</strong></div>
+            <div><span class="lbl">整轮总花费</span><strong>¥0.1612</strong></div>
+          </div>
+        </div>
+        <div class="provider-row">
+          <div class="provider-meta">
+            <span class="rank-pill ">#2</span>
+            <strong>小米 MiMo-V2.6-Flash (实测·按官方单价折算)</strong>
+            <code class="model-tag">opencode/mimo-v2.6-flash-free</code>
+            <span class="mode-tag">按量Token</span>
+          </div>
+          <div class="bar-wrap" title="相对成本比例条（平方根缩放以便同时展示分币级与元级模型）">
+            <div class="bar-fill " style="width:17.0%"></div>
+          </div>
+          <div class="split-wrap" title="账单成本构成：未命中输入 61% / 缓存命中 25% / 计费输出 14%">
+            <span style="width:61.3%;background:#1F5A8A"></span>
+            <span style="width:24.9%;background:#24937A"></span>
+            <span style="width:13.8%;background:#D9822B"></span>
+          </div>
+          <div class="split-note">成本解剖：未命中输入 61% (¥0.1344) · 缓存命中 25% (¥0.0547) · 输出含思考 14% (¥0.0303)</div>
+          <div class="provider-stats">
+            <div><span class="lbl">单合格任务 CPQT</span><strong class="cpqt-num">¥0.0366</strong></div>
+            <div><span class="lbl">一次通过率</span><strong>6/6 (100.0%)</strong></div>
+            <div><span class="lbl">实测缓存命中</span><strong>80.3%</strong></div>
+            <div><span class="lbl">总输入 / 计费输出</span><strong>972,739 / 14,439</strong></div>
+            <div><span class="lbl">整轮总花费</span><strong>¥0.2193</strong></div>
+          </div>
+        </div>
+        <div class="provider-row">
+          <div class="provider-meta">
+            <span class="rank-pill ">#3</span>
+            <strong>Nemotron-3.5-Lightning (实测·按高速轻量价折算)</strong>
+            <code class="model-tag">opencode/nemotron-3.5-lightning-free</code>
+            <span class="mode-tag">按量Token</span>
+          </div>
+          <div class="bar-wrap" title="相对成本比例条（平方根缩放以便同时展示分币级与元级模型）">
+            <div class="bar-fill " style="width:32.3%"></div>
+          </div>
+          <div class="split-wrap" title="账单成本构成：未命中输入 40% / 缓存命中 41% / 计费输出 19%">
+            <span style="width:39.6%;background:#1F5A8A"></span>
+            <span style="width:41.4%;background:#24937A"></span>
+            <span style="width:19.0%;background:#D9822B"></span>
+          </div>
+          <div class="split-note">成本解剖：未命中输入 40% (¥0.2618) · 缓存命中 41% (¥0.2741) · 输出含思考 19% (¥0.1260)</div>
+          <div class="provider-stats">
+            <div><span class="lbl">单合格任务 CPQT</span><strong class="cpqt-num">¥0.1324</strong></div>
+            <div><span class="lbl">一次通过率</span><strong>5/6 (83.3%)</strong></div>
+            <div><span class="lbl">实测缓存命中</span><strong>84.0%</strong></div>
+            <div><span class="lbl">总输入 / 计费输出</span><strong>2,040,020 / 45,004 (含思考 29,358)</strong></div>
+            <div><span class="lbl">整轮总花费</span><strong>¥0.6618</strong></div>
+          </div>
+        </div>
+        <div class="provider-row">
+          <div class="provider-meta">
+            <span class="rank-pill ">#4</span>
+            <strong>OpenCode Big-Pickle 编码模型 (实测·按旗舰编码价折算)</strong>
+            <code class="model-tag">opencode/big-pickle</code>
+            <span class="mode-tag">按量Token</span>
+          </div>
+          <div class="bar-wrap" title="相对成本比例条（平方根缩放以便同时展示分币级与元级模型）">
+            <div class="bar-fill " style="width:33.4%"></div>
+          </div>
+          <div class="split-wrap" title="账单成本构成：未命中输入 58% / 缓存命中 33% / 计费输出 10%">
+            <span style="width:57.5%;background:#1F5A8A"></span>
+            <span style="width:32.9%;background:#24937A"></span>
+            <span style="width:9.6%;background:#D9822B"></span>
+          </div>
+          <div class="split-note">成本解剖：未命中输入 58% (¥0.4885) · 缓存命中 33% (¥0.2796) · 输出含思考 10% (¥0.0814)</div>
+          <div class="provider-stats">
+            <div><span class="lbl">单合格任务 CPQT</span><strong class="cpqt-num">¥0.1416</strong></div>
+            <div><span class="lbl">一次通过率</span><strong>6/6 (100.0%)</strong></div>
+            <div><span class="lbl">实测缓存命中</span><strong>74.1%</strong></div>
+            <div><span class="lbl">总输入 / 计费输出</span><strong>943,142 / 10,178 (含思考 6,473)</strong></div>
+            <div><span class="lbl">整轮总花费</span><strong>¥0.8495</strong></div>
+          </div>
+        </div>
+        <div class="provider-row">
+          <div class="provider-meta">
+            <span class="rank-pill ">#5</span>
+            <strong>OpenAI GPT-6.2-Sol (实测·按官方USD折算)</strong>
+            <code class="model-tag">gpt-6.2-sol</code>
+            <span class="mode-tag">按量Token</span>
+          </div>
+          <div class="bar-wrap" title="相对成本比例条（平方根缩放以便同时展示分币级与元级模型）">
+            <div class="bar-fill " style="width:64.7%"></div>
+          </div>
+          <div class="split-wrap" title="账单成本构成：未命中输入 80% / 缓存命中 13% / 计费输出 7%">
+            <span style="width:79.8%;background:#1F5A8A"></span>
+            <span style="width:12.7%;background:#24937A"></span>
+            <span style="width:7.5%;background:#D9822B"></span>
+          </div>
+          <div class="split-note">成本解剖：未命中输入 80% (¥2.5396) · 缓存命中 13% (¥0.4039) · 输出含思考 7% (¥0.2377)</div>
+          <div class="provider-stats">
+            <div><span class="lbl">单合格任务 CPQT</span><strong class="cpqt-num">¥0.5302</strong></div>
+            <div><span class="lbl">一次通过率</span><strong>6/6 (100.0%)</strong></div>
+            <div><span class="lbl">实测缓存命中</span><strong>76.1%</strong></div>
+            <div><span class="lbl">总输入 / 计费输出</span><strong>737,386 / 3,302 (含思考 172)</strong></div>
+            <div><span class="lbl">整轮总花费</span><strong>¥3.1813</strong></div>
+          </div>
+        </div>
+        <div class="provider-row">
+          <div class="provider-meta">
+            <span class="rank-pill ">#6</span>
+            <strong>OpenAI GPT-6.2-Astra 旗舰 (实测·按官方USD折算)</strong>
+            <code class="model-tag">gpt-6.2-astra</code>
+            <span class="mode-tag">按量Token</span>
+          </div>
+          <div class="bar-wrap" title="相对成本比例条（平方根缩放以便同时展示分币级与元级模型）">
+            <div class="bar-fill " style="width:100.0%"></div>
+          </div>
+          <div class="split-wrap" title="账单成本构成：未命中输入 71% / 缓存命中 18% / 计费输出 10%">
+            <span style="width:71.4%;background:#1F5A8A"></span>
+            <span style="width:18.4%;background:#24937A"></span>
+            <span style="width:10.2%;background:#D9822B"></span>
+          </div>
+          <div class="split-note">成本解剖：未命中输入 71% (¥5.4362) · 缓存命中 18% (¥1.3997) · 输出含思考 10% (¥0.7747)</div>
+          <div class="provider-stats">
+            <div><span class="lbl">单合格任务 CPQT</span><strong class="cpqt-num">¥1.2684</strong></div>
+            <div><span class="lbl">一次通过率</span><strong>6/6 (100.0%)</strong></div>
+            <div><span class="lbl">实测缓存命中</span><strong>83.7%</strong></div>
+            <div><span class="lbl">总输入 / 计费输出</span><strong>580,394 / 2,690</strong></div>
+            <div><span class="lbl">整轮总花费</span><strong>¥7.6106</strong></div>
+          </div>
+        </div>
+    </div>
+
+    <div class="section">
+      <h2>二、交互式换算器：把供应商 Token 报价与 Credits / 订阅额度拉到同一把尺子</h2>
+      <div class="calc-grid">
+        <div class="calc-field">
+          <label>计费模式</label>
+          <select id="mode" onchange="recalc()">
+            <option value="token">按量 Token API（元/百万 Token）</option>
+            <option value="credits">Credits / Coding Plan / 办公助手月租套餐</option>
+          </select>
+        </div>
+        <div class="calc-field">
+          <label>测试总题数 / 一次通过题数</label>
+          <div style="display:flex;gap:6px">
+            <input type="number" id="totalTasks" value="30" min="1" oninput="recalc()">
+            <input type="number" id="passedTasks" value="25" min="1" oninput="recalc()">
+          </div>
+        </div>
+        <div class="calc-field token-only">
+          <label>单题平均总输入 / 计费输出含思考 (千 Token)</label>
+          <div style="display:flex;gap:6px">
+            <input type="number" id="inK" value="160" min="1" oninput="recalc()">
+            <input type="number" id="outK" value="2.5" step="0.5" min="0.1" oninput="recalc()">
+          </div>
+        </div>
+        <div class="calc-field token-only">
+          <label>前缀缓存命中率 (%) / 企业折扣率</label>
+          <div style="display:flex;gap:6px">
+            <input type="number" id="cachePct" value="80" min="0" max="99" oninput="recalc()">
+            <input type="number" id="disc" value="0.85" step="0.05" min="0.1" max="1" oninput="recalc()">
+          </div>
+        </div>
+        <div class="calc-field token-only">
+          <label>未命中输入 / 缓存读 / 输出单价 (元/M)</label>
+          <div style="display:flex;gap:6px">
+            <input type="number" id="pIn" value="1.20" step="0.1" oninput="recalc()">
+            <input type="number" id="pCa" value="0.12" step="0.02" oninput="recalc()">
+            <input type="number" id="pOut" value="7.20" step="0.5" oninput="recalc()">
+          </div>
+        </div>
+        <div class="calc-field credits-only" style="display:none">
+          <label>常规续费月租(元) / 月总额度Credits / 本轮实扣Credits</label>
+          <div style="display:flex;gap:6px">
+            <input type="number" id="planRmb" value="200" oninput="recalc()">
+            <input type="number" id="planTotal" value="100000" oninput="recalc()">
+            <input type="number" id="planUsed" value="1850" oninput="recalc()">
+          </div>
+        </div>
+      </div>
+      <div class="calc-out">
+        <div>整轮测试折算总成本：<strong id="outTotal">¥0.0000</strong>（任务通过率 <strong id="outPassRate">0%</strong>）</div>
+        <div>单合格任务真实完结成本（CPQT）：<span class="big" id="outCpqt">¥0.0000 / 题</span></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>三、逐题沙箱运行遥测明细（Steps · 缓存命中 · 思考链 · 耗时）</h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>测试通道</th>
+              <th>题目 ID</th>
+              <th>验收结果</th>
+              <th class="num">步数</th>
+              <th class="num">总输入 Token</th>
+              <th class="num">缓存命中 Token</th>
+              <th class="num">计费输出 Token</th>
+              <th class="num">总耗时</th>
+            </tr>
+          </thead>
+          <tbody>
+            
+        <tr>
+          <td>小米 MiMo-V2.6-Flash (实测·按官方单价折算)</td>
+          <td><code>code-01-sliding-window</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">120,039</td>
+          <td class="num">96,000 (80%)</td>
+          <td class="num">1,262</td>
+          <td class="num">32.1s</td>
+        </tr>
+        <tr>
+          <td>小米 MiMo-V2.6-Flash (实测·按官方单价折算)</td>
+          <td><code>code-02-prefix-cache-ledger</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">6</td>
+          <td class="num">180,695</td>
+          <td class="num">156,032 (86%)</td>
+          <td class="num">1,117</td>
+          <td class="num">31.5s</td>
+        </tr>
+        <tr>
+          <td>小米 MiMo-V2.6-Flash (实测·按官方单价折算)</td>
+          <td><code>code-03-retry-failover</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">6</td>
+          <td class="num">186,825</td>
+          <td class="num">159,872 (86%)</td>
+          <td class="num">3,757</td>
+          <td class="num">82.4s</td>
+        </tr>
+        <tr>
+          <td>小米 MiMo-V2.6-Flash (实测·按官方单价折算)</td>
+          <td><code>code-04-ndjson-sanitizer</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">11</td>
+          <td class="num">365,641</td>
+          <td class="num">335,616 (92%)</td>
+          <td class="num">5,306</td>
+          <td class="num">121.3s</td>
+        </tr>
+        <tr>
+          <td>小米 MiMo-V2.6-Flash (实测·按官方单价折算)</td>
+          <td><code>office-01-longdoc-cache-dpa</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">91,643</td>
+          <td class="num">25,856 (28%)</td>
+          <td class="num">662</td>
+          <td class="num">36.0s</td>
+        </tr>
+        <tr>
+          <td>小米 MiMo-V2.6-Flash (实测·按官方单价折算)</td>
+          <td><code>office-02-ifeval-strict-brief</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">1</td>
+          <td class="num">27,896</td>
+          <td class="num">7,424 (27%)</td>
+          <td class="num">2,335</td>
+          <td class="num">40.2s</td>
+        </tr>
+        <tr>
+          <td>OpenCode Big-Pickle 编码模型 (实测·按旗舰编码价折算)</td>
+          <td><code>code-01-sliding-window</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">7</td>
+          <td class="num">206,567</td>
+          <td class="num">174,848 (85%)</td>
+          <td class="num">1,444 <span class='muted-sm'>(思考 709)</span></td>
+          <td class="num">41.4s</td>
+        </tr>
+        <tr>
+          <td>OpenCode Big-Pickle 编码模型 (实测·按旗舰编码价折算)</td>
+          <td><code>code-02-prefix-cache-ledger</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">7</td>
+          <td class="num">205,826</td>
+          <td class="num">173,824 (84%)</td>
+          <td class="num">1,606 <span class='muted-sm'>(思考 744)</span></td>
+          <td class="num">35.0s</td>
+        </tr>
+        <tr>
+          <td>OpenCode Big-Pickle 编码模型 (实测·按旗舰编码价折算)</td>
+          <td><code>code-03-retry-failover</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">6</td>
+          <td class="num">176,059</td>
+          <td class="num">144,384 (82%)</td>
+          <td class="num">1,963 <span class='muted-sm'>(思考 1,061)</span></td>
+          <td class="num">38.6s</td>
+        </tr>
+        <tr>
+          <td>OpenCode Big-Pickle 编码模型 (实测·按旗舰编码价折算)</td>
+          <td><code>code-04-ndjson-sanitizer</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">8</td>
+          <td class="num">239,404</td>
+          <td class="num">205,824 (86%)</td>
+          <td class="num">3,405 <span class='muted-sm'>(思考 2,646)</span></td>
+          <td class="num">46.1s</td>
+        </tr>
+        <tr>
+          <td>OpenCode Big-Pickle 编码模型 (实测·按旗舰编码价折算)</td>
+          <td><code>office-01-longdoc-cache-dpa</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">88,313</td>
+          <td class="num">0 (0%)</td>
+          <td class="num">873 <span class='muted-sm'>(思考 685)</span></td>
+          <td class="num">35.2s</td>
+        </tr>
+        <tr>
+          <td>OpenCode Big-Pickle 编码模型 (实测·按旗舰编码价折算)</td>
+          <td><code>office-02-ifeval-strict-brief</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">1</td>
+          <td class="num">26,973</td>
+          <td class="num">0 (0%)</td>
+          <td class="num">887 <span class='muted-sm'>(思考 628)</span></td>
+          <td class="num">11.6s</td>
+        </tr>
+        <tr>
+          <td>Nemotron-3.5-Lightning (实测·按高速轻量价折算)</td>
+          <td><code>code-01-sliding-window</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">15</td>
+          <td class="num">578,614</td>
+          <td class="num">528,000 (91%)</td>
+          <td class="num">7,376 <span class='muted-sm'>(思考 3,275)</span></td>
+          <td class="num">91.1s</td>
+        </tr>
+        <tr>
+          <td>Nemotron-3.5-Lightning (实测·按高速轻量价折算)</td>
+          <td><code>code-02-prefix-cache-ledger</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">9</td>
+          <td class="num">309,996</td>
+          <td class="num">268,224 (87%)</td>
+          <td class="num">3,083 <span class='muted-sm'>(思考 1,289)</span></td>
+          <td class="num">33.2s</td>
+        </tr>
+        <tr>
+          <td>Nemotron-3.5-Lightning (实测·按高速轻量价折算)</td>
+          <td><code>code-03-retry-failover</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">8</td>
+          <td class="num">314,427</td>
+          <td class="num">270,336 (86%)</td>
+          <td class="num">10,496 <span class='muted-sm'>(思考 7,306)</span></td>
+          <td class="num">65.5s</td>
+        </tr>
+        <tr>
+          <td>Nemotron-3.5-Lightning (实测·按高速轻量价折算)</td>
+          <td><code>code-04-ndjson-sanitizer</code></td>
+          <td><span class="badge fail">FAIL</span></td>
+          <td class="num">10</td>
+          <td class="num">361,510</td>
+          <td class="num">316,800 (88%)</td>
+          <td class="num">5,029 <span class='muted-sm'>(思考 2,541)</span></td>
+          <td class="num">36.3s</td>
+        </tr>
+        <tr>
+          <td>Nemotron-3.5-Lightning (实测·按高速轻量价折算)</td>
+          <td><code>office-01-longdoc-cache-dpa</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">105,011</td>
+          <td class="num">0 (0%)</td>
+          <td class="num">8,767 <span class='muted-sm'>(思考 8,536)</span></td>
+          <td class="num">67.4s</td>
+        </tr>
+        <tr>
+          <td>Nemotron-3.5-Lightning (实测·按高速轻量价折算)</td>
+          <td><code>office-02-ifeval-strict-brief</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">10</td>
+          <td class="num">370,462</td>
+          <td class="num">329,472 (89%)</td>
+          <td class="num">10,253 <span class='muted-sm'>(思考 6,411)</span></td>
+          <td class="num">56.3s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6-Luna (实测·按官方USD折算)</td>
+          <td><code>code-01-sliding-window</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">116,646</td>
+          <td class="num">86,144 (74%)</td>
+          <td class="num">870 <span class='muted-sm'>(思考 90)</span></td>
+          <td class="num">36.5s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6-Luna (实测·按官方USD折算)</td>
+          <td><code>code-02-prefix-cache-ledger</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">123,541</td>
+          <td class="num">106,496 (86%)</td>
+          <td class="num">2,293 <span class='muted-sm'>(思考 160)</span></td>
+          <td class="num">60.5s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6-Luna (实测·按官方USD折算)</td>
+          <td><code>code-03-retry-failover</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">5</td>
+          <td class="num">168,570</td>
+          <td class="num">152,832 (91%)</td>
+          <td class="num">1,062 <span class='muted-sm'>(思考 185)</span></td>
+          <td class="num">47.7s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6-Luna (实测·按官方USD折算)</td>
+          <td><code>code-04-ndjson-sanitizer</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">121,580</td>
+          <td class="num">92,160 (76%)</td>
+          <td class="num">1,010 <span class='muted-sm'>(思考 334)</span></td>
+          <td class="num">44.1s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6-Luna (实测·按官方USD折算)</td>
+          <td><code>office-01-longdoc-cache-dpa</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">141,437</td>
+          <td class="num">104,064 (74%)</td>
+          <td class="num">292</td>
+          <td class="num">44.2s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6-Luna (实测·按官方USD折算)</td>
+          <td><code>office-02-ifeval-strict-brief</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">1</td>
+          <td class="num">20,692</td>
+          <td class="num">11,392 (55%)</td>
+          <td class="num">316</td>
+          <td class="num">17.9s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Sol (实测·按官方USD折算)</td>
+          <td><code>code-01-sliding-window</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">6</td>
+          <td class="num">165,145</td>
+          <td class="num">142,720 (86%)</td>
+          <td class="num">668 <span class='muted-sm'>(思考 48)</span></td>
+          <td class="num">35.6s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Sol (实测·按官方USD折算)</td>
+          <td><code>code-02-prefix-cache-ledger</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">128,273</td>
+          <td class="num">107,776 (84%)</td>
+          <td class="num">694 <span class='muted-sm'>(思考 22)</span></td>
+          <td class="num">33.6s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Sol (实测·按官方USD折算)</td>
+          <td><code>code-03-retry-failover</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">5</td>
+          <td class="num">102,014</td>
+          <td class="num">54,656 (54%)</td>
+          <td class="num">606 <span class='muted-sm'>(思考 59)</span></td>
+          <td class="num">31.3s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Sol (实测·按官方USD折算)</td>
+          <td><code>code-04-ndjson-sanitizer</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">133,925</td>
+          <td class="num">111,360 (83%)</td>
+          <td class="num">638 <span class='muted-sm'>(思考 43)</span></td>
+          <td class="num">43.0s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Sol (实测·按官方USD折算)</td>
+          <td><code>office-01-longdoc-cache-dpa</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">180,782</td>
+          <td class="num">130,816 (72%)</td>
+          <td class="num">369</td>
+          <td class="num">42.1s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Sol (实测·按官方USD折算)</td>
+          <td><code>office-02-ifeval-strict-brief</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">1</td>
+          <td class="num">27,247</td>
+          <td class="num">13,696 (50%)</td>
+          <td class="num">327</td>
+          <td class="num">17.9s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Astra 旗舰 (实测·按官方USD折算)</td>
+          <td><code>code-01-sliding-window</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">101,190</td>
+          <td class="num">88,832 (88%)</td>
+          <td class="num">555</td>
+          <td class="num">41.5s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Astra 旗舰 (实测·按官方USD折算)</td>
+          <td><code>code-02-prefix-cache-ledger</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">101,858</td>
+          <td class="num">89,472 (88%)</td>
+          <td class="num">608</td>
+          <td class="num">36.2s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Astra 旗舰 (实测·按官方USD折算)</td>
+          <td><code>code-03-retry-failover</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">100,305</td>
+          <td class="num">88,192 (88%)</td>
+          <td class="num">438</td>
+          <td class="num">35.3s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Astra 旗舰 (实测·按官方USD折算)</td>
+          <td><code>code-04-ndjson-sanitizer</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">4</td>
+          <td class="num">100,496</td>
+          <td class="num">88,320 (88%)</td>
+          <td class="num">446</td>
+          <td class="num">34.7s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Astra 旗舰 (实测·按官方USD折算)</td>
+          <td><code>office-01-longdoc-cache-dpa</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">3</td>
+          <td class="num">153,797</td>
+          <td class="num">117,504 (76%)</td>
+          <td class="num">343</td>
+          <td class="num">42.8s</td>
+        </tr>
+        <tr>
+          <td>OpenAI GPT-6.2-Astra 旗舰 (实测·按官方USD折算)</td>
+          <td><code>office-02-ifeval-strict-brief</code></td>
+          <td><span class="badge pass">PASS</span></td>
+          <td class="num">1</td>
+          <td class="num">22,748</td>
+          <td class="num">13,696 (60%)</td>
+          <td class="num">300</td>
+          <td class="num">20.8s</td>
+        </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>四、全网同类开源成本评测项目与 Agent Skill 全景对比</h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>开源项目 / Skill</th>
+              <th>核心定位</th>
+              <th>优势亮点</th>
+              <th>国内企业采购场景差异</th>
+            </tr>
+          </thead>
+          <tbody>
+            
+        <tr>
+          <td><strong>aws-samples/sample-agent-cost-bench</strong></td>
+          <td>AWS 官方示例 · CLI 编程 Agent 成本基准</td>
+          <td>支持 Claude Code / Codex / Copilot / Kiro 在真实仓库跑 pytest，记录 USD 成本、Token/Credits 与通过率</td>
+          <td>仅面向海外美元体系且依赖较重（Docker 环境），不含国内 Credits/Coding Plan 包月积分折算与境内 DPA 合规题</td>
+        </tr>
+        <tr>
+          <td><strong>TiesPetersen/SkillBenchmark &amp; SkillsBench</strong></td>
+          <td>Agent Skill 上下文开销与收益评测</td>
+          <td>量化加载 SKILL.md 后对任务准确率的提升与系统提示词 Token 膨胀成本</td>
+          <td>聚焦单 Skill 增益对比，不提供跨云厂商采购比价、缓存命中率审计与包月套餐换算</td>
+        </tr>
+        <tr>
+          <td><strong>SWE-bench/mini-swe-agent &amp; Multi-SWE-bench</strong></td>
+          <td>学术与工业界标准仓库级修 Bug 基准</td>
+          <td>100 行极简 Agent 循环与多语言真实 Issue 题库，衡量模型自主修复能力黄金标准</td>
+          <td>重准确率轻采购财务口径，跑全量容器镜像体积大，未内置按量 vs 积分套餐人民币 CPQT 对账</td>
+        </tr>
+        <tr>
+          <td><strong>modelscope/evalscope &amp; promptfoo/promptfoo</strong></td>
+          <td>通用大模型评测 + 并发压测 / YAML 对比矩阵</td>
+          <td>EvalScope 适合国内接口正确性与 TTFT/TPS 并发压测；Promptfoo 适合 Web 矩阵横向对比 Prompt</td>
+          <td>多轮隔离 git worktree 代码修复与 Credits 扣减换算需自行二次开发脚本</td>
+        </tr>
+        <tr>
+          <td><strong>xignzuan5/llm-task-cost-bench (本套件)</strong></td>
+          <td>中国企业采购验货专用 · 零依赖 CPQT 基准</td>
+          <td>纯 Python 标准库跨平台运行；打通内网网关、公有云按量 Token、Credits 套餐及 OpenCode/Codex/WorkBuddy 本地 CLI，内置 SKILL.md 与交互式换算页</td>
+          <td>轻量内置 6 道高区分度标准真题（推荐通过内置 SKILL 自动追加 5~10 道公司自有历史 Bug）</td>
+        </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>五、中国大陆主流大模型与 OpenAI GPT-6 公开目录价基线（元/百万 Token）</h2>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>供应渠道</th>
+              <th>代表型号与档位</th>
+              <th class="num">未命中输入</th>
+              <th class="num">计费输出</th>
+              <th class="num">缓存命中输入</th>
+              <th>合同排雷要点</th>
+            </tr>
+          </thead>
+          <tbody>
+            
+        <tr>
+          <td><strong>阿里云百炼</strong></td>
+          <td><code>qwen3.7-flash (≤32K)</code></td>
+          <td class="num">0.20</td>
+          <td class="num">0.80</td>
+          <td class="num">0.04</td>
+          <td>北京；10-13后新模型须书面锁定仅内地推理</td>
+        </tr>
+        <tr>
+          <td><strong>阿里云百炼</strong></td>
+          <td><code>qwen3.6-flash (≤256K)</code></td>
+          <td class="num">1.20</td>
+          <td class="num">7.20</td>
+          <td class="num">0.12</td>
+          <td>显式缓存写 1.50 元/M；Batch 文件半价</td>
+        </tr>
+        <tr>
+          <td><strong>火山引擎方舟</strong></td>
+          <td><code>doubao-seed-2-1-lite (≤1M)</code></td>
+          <td class="num">0.80</td>
+          <td class="num">2.70</td>
+          <td class="num">0.16</td>
+          <td>商用须按专用条款 3.1 签书面授权</td>
+        </tr>
+        <tr>
+          <td><strong>火山引擎方舟</strong></td>
+          <td><code>doubao-seed-2-1-pro (≤1M)</code></td>
+          <td class="num">6.00</td>
+          <td class="num">30.00</td>
+          <td class="num">1.20</td>
+          <td>复杂 Repo 级重构与长上下文主力</td>
+        </tr>
+        <tr>
+          <td><strong>腾讯云 TokenHub</strong></td>
+          <td><code>hy4-flash (广州目录价)</code></td>
+          <td class="num">0.50</td>
+          <td class="num">2.00</td>
+          <td class="num">0.02</td>
+          <td>缓存读极低；三方模型须确认真实推理方</td>
+        </tr>
+        <tr>
+          <td><strong>腾讯云 TokenHub</strong></td>
+          <td><code>hy4 (广州目录价)</code></td>
+          <td class="num">6.00</td>
+          <td class="num">18.00</td>
+          <td class="num">0.30</td>
+          <td>支持在线、批量与包月吞吐</td>
+        </tr>
+        <tr>
+          <td><strong>深度求索 DeepSeek</strong></td>
+          <td><code>deepseek-flash (闲/忙分时)</code></td>
+          <td class="num">1.00 / 2.00</td>
+          <td class="num">4.00 / 8.00</td>
+          <td class="num">0.02 / 0.04</td>
+          <td>11-11政策第7章默认去标识化可训练，禁训须签豁免</td>
+        </tr>
+        <tr>
+          <td><strong>深度求索 DeepSeek</strong></td>
+          <td><code>deepseek-v4-pro (闲/忙分时)</code></td>
+          <td class="num">4.50 / 9.00</td>
+          <td class="num">13.50 / 27.00</td>
+          <td class="num">0.15 / 0.30</td>
+          <td>工作日 09-12、14-18 为高峰价</td>
+        </tr>
+        <tr>
+          <td><strong>智谱 BigModel</strong></td>
+          <td><code>GLM-5.3-Flash (1M)</code></td>
+          <td class="num">0.80</td>
+          <td class="num">2.80</td>
+          <td class="num">0.23</td>
+          <td>与火山/腾讯/百度四渠道公开目录价拉平</td>
+        </tr>
+        <tr>
+          <td><strong>智谱 BigModel</strong></td>
+          <td><code>GLM-5.3 (1M 旗舰)</code></td>
+          <td class="num">8.00</td>
+          <td class="num">28.00</td>
+          <td class="num">2.00</td>
+          <td>独立自研底座，适合异构生产热备</td>
+        </tr>
+        <tr>
+          <td><strong>快手万擎</strong></td>
+          <td><code>KAT-Coder-Pro-V2.5</code></td>
+          <td class="num">5.00</td>
+          <td class="num">20.00</td>
+          <td class="num">1.00</td>
+          <td>专精编码 Agent 模型</td>
+        </tr>
+        <tr>
+          <td><strong>月之暗面 Kimi</strong></td>
+          <td><code>kimi-k3.1-pro</code></td>
+          <td class="num">13.00</td>
+          <td class="num">68.00</td>
+          <td class="num">1.30</td>
+          <td>国内站未含税；API 明示不用于训练</td>
+        </tr>
+        <tr>
+          <td><strong>小米 MiMo</strong></td>
+          <td><code>mimo-v2.6-pro</code></td>
+          <td class="num">3.00</td>
+          <td class="num">6.00</td>
+          <td class="num">0.025</td>
+          <td>缓存读低至 0.025 元/M；套餐用独立 Key</td>
+        </tr>
+        <tr>
+          <td><strong>华为云 MaaS</strong></td>
+          <td><code>openPangu-2.0-Pro (&lt;32K)</code></td>
+          <td class="num">3.20</td>
+          <td class="num">14.50</td>
+          <td class="num">0.80</td>
+          <td>昇腾异构底座，明示境内处理且不训练</td>
+        </tr>
+        <tr>
+          <td><strong>OpenAI (国际对照)</strong></td>
+          <td><code>gpt-6-luna (按 USD 1=7.2 折算)</code></td>
+          <td class="num">0.72</td>
+          <td class="num">3.60</td>
+          <td class="num">0.072</td>
+          <td>官方 $0.10 / $0.50 / $0.01；涉境内敏感数据须注意跨境合规</td>
+        </tr>
+        <tr>
+          <td><strong>OpenAI (国际对照)</strong></td>
+          <td><code>gpt-6.2-sol (按 USD 1=7.2 折算)</code></td>
+          <td class="num">14.40</td>
+          <td class="num">72.00</td>
+          <td class="num">0.72</td>
+          <td>官方 $2.00 / $10.00 / $0.10；均衡编码主力</td>
+        </tr>
+        <tr>
+          <td><strong>OpenAI (国际对照)</strong></td>
+          <td><code>gpt-6.2-astra (按 USD 1=7.2 折算)</code></td>
+          <td class="num">57.60</td>
+          <td class="num">288.00</td>
+          <td class="num">2.88</td>
+          <td>官方 $8.00 / $40.00 / $0.40；高难架构旗舰</td>
+        </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>六、企业发起大模型采购合同必锁的 5 条护城河条款</h2>
+      <div class="guardrails">
+        <div class="guardrail-card">
+          <h3>1. 官降同步折上折（上封顶、下随行）</h3>
+          <p>锁死年度单价上限；官网目录价下调时自动按「最新目录价 × 协议折扣」与「原折后价」孰低结算，避免降价潮长约买贵。</p>
+        </div>
+        <div class="guardrail-card">
+          <h3>2. 跨模型人民币通用池（禁签清零包）</h3>
+          <p>最低承诺控制在预估量 50% 以内，按人民币金额池跨自研与三方模型通兑，拒绝自然月到期清零与单型号锁死。</p>
+        </div>
+        <div class="guardrail-card">
+          <h3>3. 100% 中国大陆境内物理驻留锁定</h3>
+          <p>显式关闭“跨境弹性可用区”（防范高峰期自动调度至香港/新加坡节点），全链路推理、缓存与日志物理不出境内。</p>
+        </div>
+        <div class="guardrail-card">
+          <h3>4. 绝对零训练（含去标识化与告警回流）</h3>
+          <p>严禁将源代码、Prompt、前缀缓存及加密/去标识化衍生数据用于模型训练或改进，关闭异常会话人工复核权限。</p>
+        </div>
+        <div class="guardrail-card">
+          <h3>5. 90 天退役通知＋同价平替＋防假双源</h3>
+          <p>强制披露各端点真实推理主体（防主备共用同一上游），LTS 模型停服须提前 90 天通知并免费提供同能力不涨价替代版。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    Powered by <a href="https://github.com/xignzuan5/llm-task-cost-bench">llm-task-cost-bench</a> · 零依赖开源大模型采购验货与 CPQT 实测套件
+  </footer>
+
+<script>
+function recalc() {
+  const mode = document.getElementById('mode').value;
+  document.querySelectorAll('.token-only').forEach(el => el.style.display = mode === 'token' ? 'block' : 'none');
+  document.querySelectorAll('.credits-only').forEach(el => el.style.display = mode === 'credits' ? 'block' : 'none');
+  const totalT = Math.max(1, parseFloat(document.getElementById('totalTasks').value || 1));
+  const passT = Math.max(0, parseFloat(document.getElementById('passedTasks').value || 0));
+  let totalCost = 0;
+  if (mode === 'token') {
+    const inK = parseFloat(document.getElementById('inK').value || 0);
+    const outK = parseFloat(document.getElementById('outK').value || 0);
+    const cacheR = Math.min(1, Math.max(0, parseFloat(document.getElementById('cachePct').value || 0) / 100));
+    const disc = parseFloat(document.getElementById('disc').value || 1);
+    const pIn = parseFloat(document.getElementById('pIn').value || 0);
+    const pCa = parseFloat(document.getElementById('pCa').value || 0);
+    const pOut = parseFloat(document.getElementById('pOut').value || 0);
+    const perTaskM_uncached = (inK / 1000) * (1 - cacheR);
+    const perTaskM_cached = (inK / 1000) * cacheR;
+    const perTaskM_out = outK / 1000;
+    totalCost = totalT * (perTaskM_uncached * pIn + perTaskM_cached * pCa + perTaskM_out * pOut) * disc;
+  } else {
+    const planRmb = parseFloat(document.getElementById('planRmb').value || 0);
+    const planTotal = Math.max(1, parseFloat(document.getElementById('planTotal').value || 1));
+    const planUsed = parseFloat(document.getElementById('planUsed').value || 0);
+    totalCost = (planUsed / planTotal) * planRmb;
+  }
+  document.getElementById('outTotal').textContent = '¥' + totalCost.toFixed(4);
+  document.getElementById('outPassRate').textContent = ((passT / totalT) * 100).toFixed(1) + '%';
+  document.getElementById('outCpqt').textContent = passT > 0 ? ('¥' + (totalCost / passT).toFixed(4) + ' / 题') : '未通过验收';
+}
+recalc();
+</script>
+</body>
+</html>

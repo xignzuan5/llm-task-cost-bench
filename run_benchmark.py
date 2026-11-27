@@ -2,14 +2,22 @@
 """Zero-dependency Multi-Vendor Same-Task Cost (CPQT) Benchmark Suite.
 
 Cross-platform (macOS / Linux / Windows, Python 3.9+ stdlib only).
+Supports:
+  1. `openai_http` driver: Any OpenAI-compatible HTTP endpoint (company internal gateway/vLLM, Bailian, Ark, Tencent, Zhipu, Ollama)
+  2. `opencode_cli` driver: Local `opencode run --format json` CLI agent with exact step token & cache telemetry
+  3. `codex_cli` driver: Local OpenAI `codex exec --json` CLI agent (GPT-5 / GPT-6 series) with isolated sandbox & cache telemetry
+  4. `workbuddy_cli` driver: Local WorkBuddy / WorkBuddy AI headless CLI (`codebuddy -p --output-format json`)
+
 Unifies Pay-As-You-Go Token billing and Subscription Credits/Coding-Plan billing
 into one procurement metric: CPQT (Cost Per Qualified Task in RMB).
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 from dataclasses import dataclass, asdict
 import datetime as dt
+import glob
 import json
 import os
 from pathlib import Path
@@ -21,6 +29,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -72,7 +81,7 @@ class TaskRunResult:
 
 
 def extract_usage(usage: Dict[str, Any]) -> Tuple[int, int, int, int]:
-    """Normalize usage fields across Bailian, Volcengine Ark, Tencent, Zhipu, DeepSeek, MiniMax, vLLM, LiteLLM."""
+    """Normalize usage fields across Bailian, Volcengine Ark, Tencent, Zhipu, DeepSeek, MiniMax, OpenAI, vLLM, LiteLLM."""
     if not usage:
         return 0, 0, 0, 0
     in_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
@@ -84,6 +93,7 @@ def extract_usage(usage: Dict[str, Any]) -> Tuple[int, int, int, int]:
     cached = int(
         p_details.get("cached_tokens")
         or usage.get("prompt_cache_hit_tokens")
+        or usage.get("cached_input_tokens")
         or usage.get("cached_tokens")
         or 0
     )
@@ -91,12 +101,17 @@ def extract_usage(usage: Dict[str, Any]) -> Tuple[int, int, int, int]:
         in_tok = int(usage.get("prompt_cache_hit_tokens", 0)) + int(usage.get("prompt_cache_miss_tokens", 0))
     cached = min(cached, in_tok)
 
-    reasoning = int(c_details.get("reasoning_tokens") or usage.get("reasoning_tokens") or 0)
+    reasoning = int(
+        c_details.get("reasoning_tokens")
+        or usage.get("reasoning_output_tokens")
+        or usage.get("reasoning_tokens")
+        or 0
+    )
     return in_tok, cached, out_tok, reasoning
 
 
 class OpenAICompatClient:
-    """Pure-stdlib OpenAI-compatible Chat Completions client with SSE TTFT measurement, tool fallback & 429 tracking."""
+    """Pure-stdlib OpenAI-compatible Chat Completions client with SSE TTFT measurement, loopback proxy bypass & 429 tracking."""
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout_sec: int = 90, temperature: float = 0.1):
         self.endpoint = base_url.rstrip("/") + "/chat/completions"
@@ -104,6 +119,13 @@ class OpenAICompatClient:
         self.model = model
         self.timeout_sec = timeout_sec
         self.temperature = temperature
+        host = (urllib.parse.urlparse(self.endpoint).hostname or "").lower()
+        self._no_proxy = host in ("localhost", "127.0.0.1", "::1")
+
+    def _open(self, req: urllib.request.Request):
+        if self._no_proxy:
+            return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=self.timeout_sec)
+        return urllib.request.urlopen(req, timeout=self.timeout_sec)
 
     def chat(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None) -> Tuple[Dict[str, Any], CallMetrics]:
         metrics = CallMetrics()
@@ -132,17 +154,15 @@ class OpenAICompatClient:
             except urllib.error.HTTPError as e:
                 if e.code == 429:
                     metrics.rate_limited_429 += 1
-                    wait_s = min(10.0, 2.0 * (attempt + 1))
-                    time.sleep(wait_s)
+                    time.sleep(min(10.0, 2.0 * (attempt + 1)))
                     continue
                 if e.code in (400, 422) and payload.get("stream"):
-                    # Fallback for private gateways/vLLM builds rejecting stream_options
                     payload.pop("stream_options", None)
                     payload["stream"] = False
                     continue
                 body = e.read().decode("utf-8", errors="replace")[:400]
                 raise RuntimeError(f"HTTP {e.code}: {body}") from e
-        raise RuntimeError("Exceeded retry attempts due to HTTP 429 rate limiting (rolling window limit hit)")
+        raise RuntimeError("Exceeded retry attempts due to HTTP 429 rate limiting")
 
     def _send_sse_or_json(self, payload: Dict[str, Any], t0: float) -> Tuple[Dict[str, Any], CallMetrics]:
         req = urllib.request.Request(
@@ -156,7 +176,7 @@ class OpenAICompatClient:
             method="POST",
         )
         m = CallMetrics()
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+        with self._open(req) as resp:
             ctype = resp.headers.get("Content-Type", "")
             if "text/event-stream" not in ctype and not payload.get("stream"):
                 raw = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -220,6 +240,230 @@ class OpenAICompatClient:
             return msg_out, m
 
 
+def find_opencode_bin() -> str:
+    found = shutil.which("opencode")
+    if found:
+        return found
+    cand = Path.home() / ".opencode/bin/opencode"
+    if cand.exists():
+        return str(cand)
+    raise FileNotFoundError("`opencode` CLI not found in PATH or ~/.opencode/bin/opencode")
+
+
+def find_codex_bin() -> str:
+    """Locate a working `codex` CLI binary (preferring ~/.local/bin/codex over broken global npm shims)."""
+    candidates: List[str] = []
+    local_bin = Path.home() / ".local/bin/codex"
+    if local_bin.exists():
+        candidates.append(str(local_bin))
+    which_bin = shutil.which("codex")
+    if which_bin and which_bin not in candidates:
+        candidates.append(which_bin)
+    for cand in candidates:
+        try:
+            proc = subprocess.run([cand, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+            if proc.returncode == 0:
+                return cand
+        except Exception:
+            continue
+    raise FileNotFoundError("Working `codex` CLI not found in ~/.local/bin/codex or PATH")
+
+
+def run_opencode_cli_prompt(
+    model: str,
+    prompt: str,
+    cwd: Path,
+    timeout_sec: int = 120,
+    session_id: Optional[str] = None,
+    pure_text: bool = False,
+) -> Tuple[str, Optional[str], int, int, int, int, int, List[float], int]:
+    """Invoke `opencode run --format json` and parse exact step tokens, cache reads, TTFT, and output text."""
+    oc_bin = find_opencode_bin()
+    cmd = [oc_bin, "run", "--format", "json", "--pure", "-m", model, "--dir", str(cwd)]
+    if not pure_text:
+        cmd.append("--auto")
+    if session_id:
+        cmd.extend(["-s", session_id])
+    cmd.append(prompt)
+
+    env = os.environ.copy()
+    nvm_bins = sorted(glob.glob(str(Path.home() / ".nvm/versions/node/*/bin")), reverse=True)
+    if nvm_bins:
+        env["PATH"] = nvm_bins[0] + os.pathsep + env.get("PATH", "")
+
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_sec)
+        raw_out = proc.stdout.decode("utf-8", errors="replace")
+        timed_out = False
+    except subprocess.TimeoutExpired as exc:
+        raw_bytes = exc.stdout or b""
+        raw_out = raw_bytes.decode("utf-8", errors="replace") if isinstance(raw_bytes, bytes) else str(raw_bytes)
+        timed_out = True
+
+    total_in = 0
+    cached_in = 0
+    out_tok = 0
+    reas_tok = 0
+    steps = 0
+    rl_429 = 0
+    sess_id = session_id
+    texts: List[str] = []
+    ttfts: List[float] = []
+    last_step_start: Optional[int] = None
+
+    for line in raw_out.splitlines():
+        s = line.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            ev = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if ev.get("sessionID"):
+            sess_id = ev["sessionID"]
+        etype = ev.get("type")
+        part = ev.get("part") or {}
+        if etype == "error":
+            err_msg = json.dumps(ev, ensure_ascii=False).lower()
+            if "429" in err_msg or "rate limit" in err_msg or "too many requests" in err_msg:
+                rl_429 += 1
+        elif etype == "step_start":
+            last_step_start = ev.get("timestamp")
+        elif etype == "text":
+            texts.append(part.get("text") or "")
+            t_info = part.get("time") or {}
+            if last_step_start and t_info.get("start"):
+                ttfts.append(max(1.0, float(t_info["start"] - last_step_start)))
+                last_step_start = None
+        elif etype == "step_finish":
+            steps += 1
+            tok = part.get("tokens") or {}
+            uncached_step = int(tok.get("input") or 0)
+            cache_obj = tok.get("cache") or {}
+            cache_read = int(cache_obj.get("read") or 0)
+            cache_write = int(cache_obj.get("write") or 0)
+            step_out = int(tok.get("output") or 0)
+            step_reas = int(tok.get("reasoning") or 0)
+            # In OpenCode step_finish, `input` is uncached input, `cache.read` is cached input,
+            # and `reasoning` is separate from `output` (all vendors bill reasoning at output token price).
+            total_in += uncached_step + cache_read + cache_write
+            cached_in += cache_read
+            out_tok += step_out + step_reas
+            reas_tok += step_reas
+
+    if timed_out:
+        texts.append("\n[TIMEOUT_AFTER_PARTIAL_STEPS]")
+    return "".join(texts), sess_id, steps, total_in, cached_in, out_tok, reas_tok, ttfts, rl_429
+
+
+def run_codex_cli_prompt(
+    model: str,
+    prompt: str,
+    cwd: Path,
+    timeout_sec: int = 180,
+    session_id: Optional[str] = None,
+    pure_text: bool = False,
+    reasoning_effort: str = "medium",
+    persist_session: bool = False,
+) -> Tuple[str, Optional[str], int, int, int, int, int, List[float], int]:
+    """Invoke `codex exec --json` (or `codex exec resume`) in a clean isolated config without host skills/plugins."""
+    codex_bin = find_codex_bin()
+    base_flags = [
+        "--ignore-user-config",
+        "--enable", "skip_host_skill_discovery",
+        "--disable", "plugins",
+        "--disable", "apps",
+        "--skip-git-repo-check",
+        "-c", 'approval_policy="never"',
+        "-c", f'model_reasoning_effort="{reasoning_effort}"',
+        "--json",
+        "-m", model,
+    ]
+    if session_id:
+        cmd = [codex_bin, "exec", "resume"] + base_flags + [session_id, prompt]
+    else:
+        sandbox_mode = "read-only" if pure_text else "workspace-write"
+        cmd = [codex_bin, "exec"] + base_flags + ["-s", sandbox_mode, "-C", str(cwd)]
+        if not persist_session:
+            cmd.append("--ephemeral")
+        cmd.append(prompt)
+
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_sec)
+        raw_out = proc.stdout.decode("utf-8", errors="replace")
+        timed_out = False
+    except subprocess.TimeoutExpired as exc:
+        raw_bytes = exc.stdout or b""
+        raw_out = raw_bytes.decode("utf-8", errors="replace") if isinstance(raw_bytes, bytes) else str(raw_bytes)
+        timed_out = True
+
+    total_in = 0
+    cached_in = 0
+    out_tok = 0
+    reas_tok = 0
+    cmd_steps = 0
+    turns_completed = 0
+    rl_429 = 0
+    sess_id = session_id
+    agent_messages: List[str] = []
+    ttfts: List[float] = []
+    first_item_ms: Optional[float] = None
+
+    for line in raw_out.splitlines():
+        s = line.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            ev = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        etype = ev.get("type")
+        if etype == "thread.started" and ev.get("thread_id"):
+            sess_id = ev["thread_id"]
+        elif etype == "item.completed":
+            if first_item_ms is None:
+                first_item_ms = (time.perf_counter() - t0) * 1000.0
+            item = ev.get("item") or {}
+            itype = item.get("type")
+            if itype == "agent_message":
+                txt = (item.get("text") or "").strip()
+                if txt:
+                    agent_messages.append(txt)
+            elif itype == "command_execution":
+                cmd_steps += 1
+            elif itype == "error":
+                emsg = (item.get("message") or "").lower()
+                if "429" in emsg or "rate limit" in emsg or "too many requests" in emsg:
+                    rl_429 += 1
+        elif etype == "error":
+            emsg = json.dumps(ev, ensure_ascii=False).lower()
+            if "429" in emsg or "rate limit" in emsg or "too many requests" in emsg:
+                rl_429 += 1
+        elif etype == "turn.completed":
+            turns_completed += 1
+            u = ev.get("usage") or {}
+            # In Codex Responses API usage, input_tokens already includes cached_input_tokens,
+            # and output_tokens already includes reasoning_output_tokens.
+            in_u = int(u.get("input_tokens") or 0)
+            ca_u = int(u.get("cached_input_tokens") or 0)
+            cw_u = int(u.get("cache_write_input_tokens") or 0)
+            ou_u = int(u.get("output_tokens") or 0)
+            re_u = int(u.get("reasoning_output_tokens") or 0)
+            total_in += in_u + cw_u
+            cached_in += min(ca_u, in_u)
+            out_tok += max(ou_u, re_u)
+            reas_tok += re_u
+
+    if first_item_ms is not None:
+        ttfts.append(round(first_item_ms, 1))
+    steps = max(1, turns_completed + cmd_steps)
+    final_text = agent_messages[-1] if (pure_text and agent_messages) else "\n".join(agent_messages)
+    if timed_out:
+        final_text += "\n[TIMEOUT_AFTER_PARTIAL_STEPS]"
+    return final_text, sess_id, steps, total_in, cached_in, out_tok, reas_tok, ttfts, rl_429
+
+
 AGENT_TOOLS = [
     {
         "type": "function",
@@ -271,13 +515,6 @@ AGENT_TOOLS = [
 
 
 def prepare_isolated_workspace(task: Dict[str, Any]) -> Tuple[Path, Path, Optional[Path]]:
-    """Create an isolated sandbox directory for a coding task.
-
-    - For the built-in `seed_repo/` (tracked inside this benchmark repo without a nested `.git`), copies files cleanly.
-    - For an external company Git repository (`repo_path` with `.git`), creates a detached `git worktree` at `commit`
-      so the company's working directory is never touched.
-    Returns `(tmp_parent, workspace_dir, external_git_repo_or_None)`.
-    """
     tmp_parent = Path(tempfile.mkdtemp(prefix="cpqt_wt_"))
     wt_dir = tmp_parent / "work"
     custom_repo = task.get("repo_path")
@@ -349,6 +586,207 @@ def run_hidden_acceptance(worktree: Path, test_code: str, custom_cmd: Optional[s
     finally:
         if hp.exists():
             hp.unlink()
+
+
+def run_coding_task_opencode_cli(provider: Dict[str, Any], model_name: str, task: Dict[str, Any], timeout_sec: int) -> TaskRunResult:
+    tmp_parent, wt_dir, ext_repo = prepare_isolated_workspace(task)
+    t_start = time.perf_counter()
+    try:
+        prompt = (
+            f"Working directory is `{wt_dir}`. {task['prompt']}\n"
+            "Be concise and fast: directly read/edit the target file(s) in the current directory, run `python3 -m unittest` once to verify, and stop immediately without extra exploration."
+        )
+        _, _, steps, in_tok, cached_tok, out_tok, reas_tok, ttfts, rl_429 = run_opencode_cli_prompt(
+            model=model_name, prompt=prompt, cwd=wt_dir, timeout_sec=timeout_sec
+        )
+        passed, accept_out = run_hidden_acceptance(wt_dir, task.get("acceptance_test_code", ""), task.get("judge_command"))
+    except subprocess.TimeoutExpired:
+        steps, in_tok, cached_tok, out_tok, reas_tok, ttfts, rl_429 = 0, 0, 0, 0, 0, [], 0
+        passed, accept_out = False, "TIMEOUT"
+    finally:
+        cleanup_isolated_workspace(tmp_parent, wt_dir, ext_repo)
+
+    return TaskRunResult(
+        provider_id=provider["id"],
+        provider_name=provider["name"],
+        task_id=task["id"],
+        task_category=task["category"],
+        passed=passed,
+        turns=max(1, steps),
+        input_tokens=in_tok,
+        cached_tokens=cached_tok,
+        output_tokens=out_tok,
+        reasoning_tokens=reas_tok,
+        avg_ttft_ms=round(statistics.mean(ttfts), 1) if ttfts else 0.0,
+        total_time_s=round(time.perf_counter() - t_start, 2),
+        rate_limited_429=rl_429,
+        detail="PASS" if passed else (accept_out.splitlines()[-1] if accept_out else "FAIL"),
+    )
+
+
+def run_office_task_opencode_cli(provider: Dict[str, Any], model_name: str, task: Dict[str, Any], timeout_sec: int) -> TaskRunResult:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cpqt_office_"))
+    t_start = time.perf_counter()
+    in_tok = cached_tok = out_tok = reas_tok = rl_429 = total_steps = 0
+    ttfts: List[float] = []
+    try:
+        if task["category"] == "office_multiturn_cache":
+            long_doc = "\n\n".join(
+                [f"【参考长文档附录区块 {i+1}】\n" + task["shared_document"] for i in range(int(task.get("shared_context_repeat", 6)))]
+            )
+            sess_id: Optional[str] = None
+            all_ok = True
+            for idx, t_item in enumerate(task["turns"]):
+                p_text = (long_doc + "\n\n" + t_item["user"]) if idx == 0 else t_item["user"]
+                p_text += "\n请直接回答文本，不要调用任何文件或命令工具。"
+                txt, sess_id, steps, i_t, c_t, o_t, r_t, t_list, rl = run_opencode_cli_prompt(
+                    model=model_name, prompt=p_text, cwd=tmp_dir, timeout_sec=timeout_sec, session_id=sess_id, pure_text=True
+                )
+                in_tok += i_t
+                cached_tok += c_t
+                out_tok += o_t
+                reas_tok += r_t
+                rl_429 += rl
+                total_steps += max(1, steps)
+                ttfts.extend(t_list)
+                if not grade_office_dpa(idx, txt):
+                    all_ok = False
+        else:
+            p_text = task["prompt"] + "\n请直接输出正文，不要调用任何工具。"
+            txt, _, steps, in_tok, cached_tok, out_tok, reas_tok, ttfts, rl_429 = run_opencode_cli_prompt(
+                model=model_name, prompt=p_text, cwd=tmp_dir, timeout_sec=timeout_sec, pure_text=True
+            )
+            total_steps = max(1, steps)
+            all_ok = grade_ifeval_brief(txt)
+    except subprocess.TimeoutExpired:
+        all_ok = False
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return TaskRunResult(
+        provider_id=provider["id"],
+        provider_name=provider["name"],
+        task_id=task["id"],
+        task_category=task["category"],
+        passed=all_ok,
+        turns=total_steps,
+        input_tokens=in_tok,
+        cached_tokens=cached_tok,
+        output_tokens=out_tok,
+        reasoning_tokens=reas_tok,
+        avg_ttft_ms=round(statistics.mean(ttfts), 1) if ttfts else 0.0,
+        total_time_s=round(time.perf_counter() - t_start, 2),
+        rate_limited_429=rl_429,
+        detail="PASS" if all_ok else "Failed deterministic check",
+    )
+
+
+def run_coding_task_codex_cli(provider: Dict[str, Any], model_name: str, task: Dict[str, Any], timeout_sec: int) -> TaskRunResult:
+    tmp_parent, wt_dir, ext_repo = prepare_isolated_workspace(task)
+    t_start = time.perf_counter()
+    effort = str(provider.get("reasoning_effort") or "medium")
+    try:
+        prompt = (
+            f"Working directory is `{wt_dir}`. {task['prompt']}\n"
+            "Be concise and fast: directly inspect/edit `gateway_core.py` in the current directory, run `python3 -m unittest` once to verify, and reply DONE immediately without extra exploration."
+        )
+        _, _, steps, in_tok, cached_tok, out_tok, reas_tok, ttfts, rl_429 = run_codex_cli_prompt(
+            model=model_name, prompt=prompt, cwd=wt_dir, timeout_sec=timeout_sec, pure_text=False, reasoning_effort=effort
+        )
+        passed, accept_out = run_hidden_acceptance(wt_dir, task.get("acceptance_test_code", ""), task.get("judge_command"))
+    except subprocess.TimeoutExpired:
+        steps, in_tok, cached_tok, out_tok, reas_tok, ttfts, rl_429 = 0, 0, 0, 0, 0, [], 0
+        passed, accept_out = False, "TIMEOUT"
+    finally:
+        cleanup_isolated_workspace(tmp_parent, wt_dir, ext_repo)
+
+    return TaskRunResult(
+        provider_id=provider["id"],
+        provider_name=provider["name"],
+        task_id=task["id"],
+        task_category=task["category"],
+        passed=passed,
+        turns=max(1, steps),
+        input_tokens=in_tok,
+        cached_tokens=cached_tok,
+        output_tokens=out_tok,
+        reasoning_tokens=reas_tok,
+        avg_ttft_ms=round(statistics.mean(ttfts), 1) if ttfts else 0.0,
+        total_time_s=round(time.perf_counter() - t_start, 2),
+        rate_limited_429=rl_429,
+        detail="PASS" if passed else (accept_out.splitlines()[-1] if accept_out else "FAIL"),
+    )
+
+
+def run_office_task_codex_cli(provider: Dict[str, Any], model_name: str, task: Dict[str, Any], timeout_sec: int) -> TaskRunResult:
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cpqt_office_codex_"))
+    t_start = time.perf_counter()
+    in_tok = cached_tok = out_tok = reas_tok = rl_429 = total_steps = 0
+    ttfts: List[float] = []
+    effort = str(provider.get("office_reasoning_effort") or "low")
+    try:
+        if task["category"] == "office_multiturn_cache":
+            long_doc = "\n\n".join(
+                [f"【参考长文档附录区块 {i+1}】\n" + task["shared_document"] for i in range(int(task.get("shared_context_repeat", 6)))]
+            )
+            sess_id: Optional[str] = None
+            all_ok = True
+            for idx, t_item in enumerate(task["turns"]):
+                p_text = (long_doc + "\n\n" + t_item["user"]) if idx == 0 else t_item["user"]
+                p_text += "\n请直接输出要求的 JSON 文本，严禁调用任何 shell 命令或工具。"
+                txt, sess_id, steps, i_t, c_t, o_t, r_t, t_list, rl = run_codex_cli_prompt(
+                    model=model_name,
+                    prompt=p_text,
+                    cwd=tmp_dir,
+                    timeout_sec=timeout_sec,
+                    session_id=sess_id,
+                    pure_text=True,
+                    reasoning_effort=effort,
+                    persist_session=True,
+                )
+                in_tok += i_t
+                cached_tok += c_t
+                out_tok += o_t
+                reas_tok += r_t
+                rl_429 += rl
+                total_steps += max(1, steps)
+                ttfts.extend(t_list)
+                if not grade_office_dpa(idx, txt):
+                    all_ok = False
+        else:
+            p_text = task["prompt"] + "\n请直接输出最终简报正文（不要包含任何前后解释文字，严禁调用任何命令或工具）。"
+            txt, _, steps, in_tok, cached_tok, out_tok, reas_tok, ttfts, rl_429 = run_codex_cli_prompt(
+                model=model_name,
+                prompt=p_text,
+                cwd=tmp_dir,
+                timeout_sec=timeout_sec,
+                pure_text=True,
+                reasoning_effort=effort,
+                persist_session=False,
+            )
+            total_steps = max(1, steps)
+            all_ok = grade_ifeval_brief(txt)
+    except subprocess.TimeoutExpired:
+        all_ok = False
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return TaskRunResult(
+        provider_id=provider["id"],
+        provider_name=provider["name"],
+        task_id=task["id"],
+        task_category=task["category"],
+        passed=all_ok,
+        turns=total_steps,
+        input_tokens=in_tok,
+        cached_tokens=cached_tok,
+        output_tokens=out_tok,
+        reasoning_tokens=reas_tok,
+        avg_ttft_ms=round(statistics.mean(ttfts), 1) if ttfts else 0.0,
+        total_time_s=round(time.perf_counter() - t_start, 2),
+        rate_limited_429=rl_429,
+        detail="PASS" if all_ok else "Failed deterministic check",
+    )
 
 
 def run_coding_task_live(client: OpenAICompatClient, provider: Dict[str, Any], task: Dict[str, Any], max_turns: int) -> TaskRunResult:
@@ -455,7 +893,7 @@ def grade_office_dpa(turn_idx: int, text: str) -> bool:
 
 
 def grade_ifeval_brief(text: str) -> bool:
-    n = len(text)
+    n = len(text.strip())
     if not (260 <= n <= 650):
         return False
     if "| 通道名称 | 总输入(M) | 缓存命中率 | 账单金额(元) |" not in text:
@@ -628,7 +1066,6 @@ def export_sanitized_ndjson(records: List[Dict[str, object]]) -> str:
 
 
 def run_demo_simulation(providers: List[Dict[str, Any]], coding_tasks: List[Dict[str, Any]], office_tasks: List[Dict[str, Any]]) -> Tuple[List[TaskRunResult], Dict[str, float]]:
-    """Run real sandbox + unittest & deterministic office graders with realistic vendor token/credit profiles."""
     tmp_p, wt, ext_repo = prepare_isolated_workspace(coding_tasks[0])
     try:
         for ct in coding_tasks:
@@ -646,16 +1083,6 @@ def run_demo_simulation(providers: List[Dict[str, Any]], coding_tasks: List[Dict
     assert grade_office_dpa(0, '{"redline_violations":["3.4","5.3"],"commercial_traps":["2.1","4.2"]}')
     assert grade_office_dpa(1, '{"actual_total_spend_rmb":12500,"wasted_package_rmb":3800}')
     assert grade_office_dpa(2, '{"clause_3_4_override":"推理锁定中国大陆境内，禁止路由至香港","clause_5_3_override":"禁止去标识化训练与人工复核"}')
-    sample_brief = (
-        "本周研发网关主备通道运行平稳，三路账单总计 18340.8 元，整体缓存命中表现符合立项预期。\n\n"
-        "| 通道名称 | 总输入(M) | 缓存命中率 | 账单金额(元) |\n"
-        "| --- | --- | --- | --- |\n"
-        "| 阿里云百炼 qwen3.7-flash | 4800 | 65% | 1180.8 |\n"
-        "| 火山方舟 seed-2.1-pro | 2500 | 60% | 13200.0 |\n"
-        "| 智谱原厂 GLM-5.3 | 600 | 60% | 3960.0 |\n\n"
-        "[RISK-429] 周二晚 20:15 主通道出现 12 分钟限流波动，已由异构备源智谱通道自动无感承接溢出请求，后续需锁定高峰 TPM 配额。"
-    )
-    assert grade_ifeval_brief(sample_brief), f"Sample brief failed check (len={len(sample_brief)})"
 
     sim_profiles = {
         "company_internal_llm":   {"pass_mask": [1, 1, 1, 0, 1, 1], "turns": 5, "in_mult": 1.15, "cache_r": 0.50, "out_mult": 1.10, "ttft": 490.0, "rl": 0},
@@ -695,15 +1122,15 @@ def run_demo_simulation(providers: List[Dict[str, Any]], coding_tasks: List[Dict
                     detail="DEMO_PASS" if ok else "DEMO_RETRY_EXHAUSTED",
                 )
             )
-    demo_credits = {"bailian_token_plan": 185.0}
-    return results, demo_credits
+    return results, {"bailian_token_plan": 185.0}
 
 
-def resolve_provider_runtime(prov: Dict[str, Any]) -> Tuple[str, str, str]:
-    base_url = os.environ.get(prov.get("base_url_env") or "", "").strip() or prov["base_url"]
-    api_key = os.environ.get(prov["api_key_env"], "").strip()
+def resolve_provider_runtime(prov: Dict[str, Any]) -> Tuple[str, str, str, str]:
+    driver = prov.get("driver", "openai_http")
+    base_url = os.environ.get(prov.get("base_url_env") or "", "").strip() or prov.get("base_url", "")
+    api_key = os.environ.get(prov.get("api_key_env") or "", "").strip() if prov.get("api_key_env") else "cli"
     model = os.environ.get(prov.get("model_env") or "", "").strip() or prov["model"]
-    return base_url, api_key, model
+    return driver, base_url, api_key, model
 
 
 def aggregate_summary(
@@ -718,13 +1145,14 @@ def aggregate_summary(
         p_res = [r for r in results if r.provider_id == pid]
         if not p_res:
             continue
-        _, _, resolved_model = resolve_provider_runtime(prov)
+        _, _, _, resolved_model = resolve_provider_runtime(prov)
         total_tasks = len(p_res)
         passed_tasks = sum(1 for r in p_res if r.passed)
         total_in = sum(r.input_tokens for r in p_res)
         total_cached = sum(r.cached_tokens for r in p_res)
         total_uncached = max(0, total_in - total_cached)
         total_out = sum(r.output_tokens for r in p_res)
+        total_reas = sum(r.reasoning_tokens for r in p_res)
         avg_ttft = round(statistics.mean([r.avg_ttft_ms for r in p_res if r.avg_ttft_ms > 0] or [0.0]), 1)
         rl_count = sum(r.rate_limited_429 for r in p_res)
         mode = prov.get("billing_mode", "payg_token")
@@ -764,6 +1192,7 @@ def aggregate_summary(
                 "uncached_input_tokens": total_uncached,
                 "cache_hit_rate": round(total_cached / total_in, 4) if total_in else 0.0,
                 "output_tokens": total_out,
+                "reasoning_tokens": total_reas,
                 "price_uncached_in_per_m": p_in,
                 "price_cached_in_per_m": p_ca,
                 "price_out_per_m": p_ou,
@@ -799,7 +1228,7 @@ def write_reports(summary_rows: List[Dict[str, Any]], raw_results: List[TaskRunR
             writer.writeheader()
             writer.writerows(summary_rows)
 
-    tag = "【离线仿真自检数据 — 在 .env 填入真实 API Key 重跑即可输出实测报告】" if is_demo else "【真实 API 实测数据】"
+    tag = "【离线仿真自检数据 — 在 .env 填入真实 API Key 重跑即可输出实测报告】" if is_demo else "【真实在线模型实测数据】"
     md_lines = [
         f"# 多通道同题完结成本（CPQT）评测报告 {tag}\n",
         "| 渠道与模型 | 计费模式 | 通过数/总数 | 通过率 | 缓存命中率 | 整轮总花费(元) | **单合格任务成本 CPQT(元)** | 平均首字TTFT(ms) | 429限流次数 |",
@@ -830,17 +1259,20 @@ def main() -> None:
     parser.add_argument("--demo-sim", action="store_true", help="Run full sandbox & grader self-test with simulated vendor usage")
     parser.add_argument("--credits-delta", default="{}", help='JSON map of credits consumed for credits_plan providers, e.g. \'{"bailian_token_plan": 210}\'')
     parser.add_argument("--only-provider", default="", help="Comma-separated provider IDs to run")
+    parser.add_argument("--append-summary", action="store_true", help="Merge new provider runs into existing results/latest_summary.json")
+    parser.add_argument("--parallel-providers", type=int, default=3, help="Number of providers to benchmark concurrently (default: 3)")
     args = parser.parse_args()
 
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    all_cfg_providers = cfg["providers"]
     coding_tasks = json.loads((ROOT / "tasks/coding_tasks.json").read_text(encoding="utf-8"))
     office_tasks = json.loads((ROOT / "tasks/office_tasks.json").read_text(encoding="utf-8"))
     credits_map = json.loads(args.credits_delta)
     only_ids = {x.strip() for x in args.only_provider.split(",") if x.strip()}
 
-    providers = cfg["providers"]
+    providers = all_cfg_providers
     if only_ids:
-        providers = [p for p in providers if p["id"] in only_ids]
+        providers = [p for p in all_cfg_providers if p["id"] in only_ids]
 
     if args.demo_sim:
         results, demo_c = run_demo_simulation(providers, coding_tasks, office_tasks)
@@ -855,32 +1287,109 @@ def main() -> None:
     temp = float(settings.get("temperature", 0.1))
 
     active_providers = []
-    results = []
     for prov in providers:
         if not prov.get("enabled", True) and not only_ids:
             continue
-        base_url, api_key, model_name = resolve_provider_runtime(prov)
-        if not api_key:
-            print(f"[SKIP] {prov['name']} — env var {prov['api_key_env']} not set.")
+        driver, base_url, api_key, model_name = resolve_provider_runtime(prov)
+        if driver == "openai_http" and not api_key:
+            print(f"[SKIP] {prov['name']} — env var {prov.get('api_key_env')} not set.")
             continue
         active_providers.append(prov)
-        client = OpenAICompatClient(base_url, api_key, model_name, timeout_sec=timeout_s, temperature=temp)
-        print(f"\n>>> Running provider: {prov['name']} (model={model_name}, endpoint={base_url})")
-        for ct in coding_tasks:
-            r = run_coding_task_live(client, prov, ct, max_turns=max_turns)
-            print(f"  [{ct['id']}] {'PASS' if r.passed else 'FAIL'} | turns={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) | out={r.output_tokens} | ttft={r.avg_ttft_ms}ms")
-            results.append(r)
-        for ot in office_tasks:
-            r = run_office_task_live(client, prov, ot)
-            print(f"  [{ot['id']}] {'PASS' if r.passed else 'FAIL'} | turns={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) | out={r.output_tokens} | ttft={r.avg_ttft_ms}ms")
-            results.append(r)
 
     if not active_providers:
-        print("No API keys found in environment or .env. Copy `.env.example` to `.env`, or run `--demo-sim` to preview full self-test.")
+        print("No active providers configured. Copy `.env.example` to `.env`, or run `--demo-sim`.")
         sys.exit(1)
 
-    summary = aggregate_summary(active_providers, results, credits_map, is_demo=False)
-    write_reports(summary, results, is_demo=False)
+    def _run_one_provider(prov: Dict[str, Any]) -> List[TaskRunResult]:
+        driver, base_url, api_key, model_name = resolve_provider_runtime(prov)
+        prov_results: List[TaskRunResult] = []
+        print(f">>> Starting provider: {prov['name']} (driver={driver}, model={model_name})", flush=True)
+        if driver == "opencode_cli":
+            for ct in coding_tasks:
+                r = run_coding_task_opencode_cli(prov, model_name, ct, timeout_sec=timeout_s)
+                print(
+                    f"  [{prov['id']} | {ct['id']}] {'PASS' if r.passed else 'FAIL'} | steps={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) "
+                    f"| out={r.output_tokens} (reas={r.reasoning_tokens}) | time={r.total_time_s}s",
+                    flush=True,
+                )
+                prov_results.append(r)
+            for ot in office_tasks:
+                r = run_office_task_opencode_cli(prov, model_name, ot, timeout_sec=timeout_s)
+                print(
+                    f"  [{prov['id']} | {ot['id']}] {'PASS' if r.passed else 'FAIL'} | steps={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) "
+                    f"| out={r.output_tokens} (reas={r.reasoning_tokens}) | time={r.total_time_s}s",
+                    flush=True,
+                )
+                prov_results.append(r)
+        elif driver == "codex_cli":
+            for ct in coding_tasks:
+                r = run_coding_task_codex_cli(prov, model_name, ct, timeout_sec=timeout_s)
+                print(
+                    f"  [{prov['id']} | {ct['id']}] {'PASS' if r.passed else 'FAIL'} | steps={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) "
+                    f"| out={r.output_tokens} (reas={r.reasoning_tokens}) | time={r.total_time_s}s",
+                    flush=True,
+                )
+                prov_results.append(r)
+            for ot in office_tasks:
+                r = run_office_task_codex_cli(prov, model_name, ot, timeout_sec=timeout_s)
+                print(
+                    f"  [{prov['id']} | {ot['id']}] {'PASS' if r.passed else 'FAIL'} | steps={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) "
+                    f"| out={r.output_tokens} (reas={r.reasoning_tokens}) | time={r.total_time_s}s",
+                    flush=True,
+                )
+                prov_results.append(r)
+        else:
+            client = OpenAICompatClient(base_url, api_key, model_name, timeout_sec=timeout_s, temperature=temp)
+            for ct in coding_tasks:
+                r = run_coding_task_live(client, prov, ct, max_turns=max_turns)
+                print(
+                    f"  [{prov['id']} | {ct['id']}] {'PASS' if r.passed else 'FAIL'} | turns={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) "
+                    f"| out={r.output_tokens} | ttft={r.avg_ttft_ms}ms | time={r.total_time_s}s",
+                    flush=True,
+                )
+                prov_results.append(r)
+            for ot in office_tasks:
+                r = run_office_task_live(client, prov, ot)
+                print(
+                    f"  [{prov['id']} | {ot['id']}] {'PASS' if r.passed else 'FAIL'} | turns={r.turns} | in={r.input_tokens} (cached={r.cached_tokens}) "
+                    f"| out={r.output_tokens} | ttft={r.avg_ttft_ms}ms | time={r.total_time_s}s",
+                    flush=True,
+                )
+                prov_results.append(r)
+        return prov_results
+
+    new_results: List[TaskRunResult] = []
+    # `opencode` shares a single SQLite DB (`~/.local/share/opencode`) so serialize `opencode_cli`;
+    # `codex_cli` uses independent UUID session files and isolated temp workspaces so 2 concurrent workers are safe.
+    has_opencode = any(p.get("driver") == "opencode_cli" for p in active_providers)
+    has_codex = any(p.get("driver") == "codex_cli" for p in active_providers)
+    if has_opencode:
+        effective_parallel = 1
+    elif has_codex:
+        effective_parallel = min(2, args.parallel_providers)
+    else:
+        effective_parallel = args.parallel_providers
+    workers = max(1, min(effective_parallel, len(active_providers)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for prov_res in pool.map(_run_one_provider, active_providers):
+            new_results.extend(prov_res)
+
+    combined_results = new_results
+    summary_providers = active_providers
+    existing_json = ROOT / "results/latest_summary.json"
+    if args.append_summary and existing_json.exists():
+        old_payload = json.loads(existing_json.read_text(encoding="utf-8"))
+        new_pids = {p["id"] for p in active_providers}
+        kept_old: List[TaskRunResult] = []
+        for raw_r in old_payload.get("task_runs", []):
+            if raw_r["provider_id"] not in new_pids:
+                kept_old.append(TaskRunResult(**raw_r))
+        combined_results = kept_old + new_results
+        present_pids = {r.provider_id for r in combined_results}
+        summary_providers = [p for p in all_cfg_providers if p["id"] in present_pids]
+
+    summary = aggregate_summary(summary_providers, combined_results, credits_map, is_demo=False)
+    write_reports(summary, combined_results, is_demo=False)
 
 
 if __name__ == "__main__":

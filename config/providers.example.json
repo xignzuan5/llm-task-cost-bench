@@ -105,6 +105,33 @@
       "zhipu_credit_weights": {"in": 6.9, "cached": 1.7, "out": 24.0},
       "enabled": false,
       "note": "支持按后台实扣Credits录入，若未录入则自动按智谱公开系数 (输入*6.9+缓存*1.7+输出*24)/10000 估算消耗积分"
+    },
+    {
+      "id": "openai_codex_gpt6_sol",
+      "name": "OpenAI Codex · gpt-6.2-sol (本地CLI实测·按官方USD折算)",
+      "vendor": "OpenAI",
+      "driver": "codex_cli",
+      "billing_mode": "payg_token",
+      "model": "gpt-6.2-sol",
+      "reasoning_effort": "medium",
+      "price_uncached_in_per_m": 14.40,
+      "price_cached_in_per_m": 0.72,
+      "price_out_per_m": 72.00,
+      "discount_rate": 1.00,
+      "enabled": false,
+      "note": "本机已登录 `codex` CLI 时可直接将 enabled 设为 true 运行同题对照（单价按 $2/$0.1/$10 × 7.2 折算人民币）"
+    },
+    {
+      "id": "workbuddy_enterprise_plan",
+      "name": "WorkBuddy / WorkBuddy AI (本地CLI额度套餐实测)",
+      "vendor": "WorkBuddy",
+      "driver": "workbuddy_cli",
+      "billing_mode": "credits_plan",
+      "model": "default",
+      "monthly_plan_rmb": 199.0,
+      "plan_total_credits": 10000,
+      "enabled": false,
+      "note": "本机已安装并在终端完成 `codebuddy` /login 后可启用，配合 --credits-delta 折算单题额度成本"
     }
   ]
 }
